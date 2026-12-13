@@ -1,0 +1,240 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Reusable hardened primitives
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedUser() {
+      return isSignedIn() && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    // Validation Blueprint: ClosePeriod
+    function isValidClosePeriod(data) {
+      return data.keys().hasAll([
+          'ownerId', 'name', 'entityName', 'currency', 'status',
+          'preparerName', 'reviewerName', 'signOffNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'name', 'entityName', 'currency', 'status',
+          'preparerName', 'reviewerName', 'signOffNotes', 'createdAt', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && data.name is string && data.name.size() >= 1 && data.name.size() <= 60
+        && data.entityName is string && data.entityName.size() >= 1 && data.entityName.size() <= 80
+        && data.currency is string && data.currency in ['USD', 'INR', 'EUR', 'GBP']
+        && data.status is string && data.status in ['open', 'in_review', 'finalized']
+        && data.preparerName is string && data.preparerName.size() <= 80
+        && data.reviewerName is string && data.reviewerName.size() <= 80
+        && data.signOffNotes is string && data.signOffNotes.size() <= 1000
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: TaskProgress
+    function isValidTaskProgress(data, periodId, taskId) {
+      return data.keys().hasAll([
+          'ownerId', 'periodId', 'taskId', 'status', 'notes', 'checkedMicroSteps', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'periodId', 'taskId', 'status', 'notes', 'checkedMicroSteps', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && data.periodId is string && data.periodId == periodId
+        && data.taskId is string && data.taskId == taskId && data.taskId.size() <= 64
+        && data.status is string && data.status in ['not_started', 'in_progress', 'reviewed', 'finalized']
+        && data.notes is string && data.notes.size() <= 2000
+        && data.checkedMicroSteps is list && data.checkedMicroSteps.size() <= 20
+        && (data.checkedMicroSteps.size() == 0 || (data.checkedMicroSteps[0] is string && data.checkedMicroSteps[0].size() <= 64))
+        && data.updatedAt is timestamp;
+    }
+
+    // Validation Blueprint: PeriodWorkbook
+    function isValidPeriodWorkbook(data, periodId, workbookId) {
+      return data.keys().hasAll([
+          'ownerId', 'periodId', 'workbookType', 'data', 'updatedAt'
+        ])
+        && data.keys().hasOnly([
+          'ownerId', 'periodId', 'workbookType', 'data', 'updatedAt'
+        ])
+        && data.ownerId is string && isValidId(data.ownerId) && data.ownerId == request.auth.uid
+        && data.periodId is string && data.periodId == periodId
+        && data.workbookType is string && data.workbookType == workbookId && data.workbookType in ['statements', 'brs', 'journals']
+        && data.data is map && data.data.keys().size() <= 100
+        && data.updatedAt is timestamp;
+    }
+
+    // Parent ClosePeriod helper for Master Gate
+    function parentPeriod(periodId) {
+      return get(/databases/$(database)/documents/closePeriods/$(periodId));
+    }
+
+    function ownsParentPeriod(periodId) {
+      return exists(/databases/$(database)/documents/closePeriods/$(periodId))
+        && parentPeriod(periodId).data.ownerId == request.auth.uid;
+    }
+
+    function ownsOpenParentPeriod(periodId) {
+      return ownsParentPeriod(periodId)
+        && parentPeriod(periodId).data.status != 'finalized';
+    }
+
+    match /closePeriods/{periodId} {
+      allow get: if isSignedIn() && isValidId(periodId) && existing().ownerId == request.auth.uid;
+      allow list: if isSignedIn() && resource.data.ownerId == request.auth.uid;
+
+      allow create: if isVerifiedUser()
+        && isValidId(periodId)
+        && isValidClosePeriod(incoming())
+        && incoming().status == 'open'
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+
+      allow update: if isVerifiedUser()
+        && isValidId(periodId)
+        && isValidClosePeriod(incoming())
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'finalized'
+        && incoming().ownerId == existing().ownerId
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (
+          // Action 1: Update period metadata and sign-off details while open/in_review
+          (
+            incoming().status == existing().status
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'entityName', 'currency', 'preparerName', 'reviewerName', 'signOffNotes', 'updatedAt'
+            ])
+          ) ||
+          // Action 2: Transition open -> in_review
+          (
+            existing().status == 'open'
+            && incoming().status == 'in_review'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'preparerName', 'reviewerName', 'signOffNotes', 'updatedAt'
+            ])
+          ) ||
+          // Action 3: Transition in_review -> open
+          (
+            existing().status == 'in_review'
+            && incoming().status == 'open'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'signOffNotes', 'updatedAt'
+            ])
+          ) ||
+          // Action 4: Finalize & lock the period
+          (
+            (existing().status == 'open' || existing().status == 'in_review')
+            && incoming().status == 'finalized'
+            && incoming().diff(existing()).affectedKeys().hasOnly([
+              'status', 'preparerName', 'reviewerName', 'signOffNotes', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isVerifiedUser()
+        && isValidId(periodId)
+        && existing().ownerId == request.auth.uid
+        && existing().status != 'finalized';
+
+      match /taskProgress/{taskId} {
+        allow get: if isSignedIn()
+          && isValidId(periodId)
+          && isValidId(taskId)
+          && existing().ownerId == request.auth.uid
+          && ownsParentPeriod(periodId);
+
+        allow list: if isSignedIn()
+          && isValidId(periodId)
+          && resource.data.ownerId == request.auth.uid
+          && ownsParentPeriod(periodId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(periodId)
+          && isValidId(taskId)
+          && isValidTaskProgress(incoming(), periodId, taskId)
+          && incoming().updatedAt == request.time
+          && ownsOpenParentPeriod(periodId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(periodId)
+          && isValidId(taskId)
+          && isValidTaskProgress(incoming(), periodId, taskId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().periodId == existing().periodId
+          && incoming().taskId == existing().taskId
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'status', 'notes', 'checkedMicroSteps', 'updatedAt'
+          ])
+          && ownsOpenParentPeriod(periodId);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(periodId)
+          && isValidId(taskId)
+          && existing().ownerId == request.auth.uid
+          && ownsOpenParentPeriod(periodId);
+      }
+
+      match /workbooks/{workbookId} {
+        allow get: if isSignedIn()
+          && isValidId(periodId)
+          && isValidId(workbookId)
+          && existing().ownerId == request.auth.uid
+          && ownsParentPeriod(periodId);
+
+        allow list: if isSignedIn()
+          && isValidId(periodId)
+          && resource.data.ownerId == request.auth.uid
+          && ownsParentPeriod(periodId);
+
+        allow create: if isVerifiedUser()
+          && isValidId(periodId)
+          && isValidId(workbookId)
+          && isValidPeriodWorkbook(incoming(), periodId, workbookId)
+          && incoming().updatedAt == request.time
+          && ownsOpenParentPeriod(periodId);
+
+        allow update: if isVerifiedUser()
+          && isValidId(periodId)
+          && isValidId(workbookId)
+          && isValidPeriodWorkbook(incoming(), periodId, workbookId)
+          && existing().ownerId == request.auth.uid
+          && incoming().ownerId == existing().ownerId
+          && incoming().periodId == existing().periodId
+          && incoming().workbookType == existing().workbookType
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly([
+            'data', 'updatedAt'
+          ])
+          && ownsOpenParentPeriod(periodId);
+
+        allow delete: if isVerifiedUser()
+          && isValidId(periodId)
+          && isValidId(workbookId)
+          && existing().ownerId == request.auth.uid
+          && ownsOpenParentPeriod(periodId);
+      }
+    }
+  }
+}

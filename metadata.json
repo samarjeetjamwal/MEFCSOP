@@ -1,0 +1,6 @@
+{
+  "name": "CloseLedger — Month-End Financial Close & Reporting Programme",
+  "description": "End-to-end month-end financial close programme guiding you from pre-close cutoffs and reconciliations through Profit & Loss, Balance Sheet, Fund Flow, Cash Flow, and finalisation with simple worked examples for every item.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

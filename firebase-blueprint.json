@@ -1,0 +1,193 @@
+{
+  "entities": {
+    "ClosePeriod": {
+      "title": "ClosePeriod",
+      "description": "A monthly financial close reporting period owned by a user.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Authenticated user UID who owns this reporting period."
+        },
+        "name": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 60,
+          "description": "Reporting period label such as December 2026."
+        },
+        "entityName": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 80,
+          "description": "Company or business entity name."
+        },
+        "currency": {
+          "type": "string",
+          "enum": ["USD", "INR", "EUR", "GBP"],
+          "description": "Reporting currency code."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["open", "in_review", "finalized"],
+          "description": "Lifecycle state of the period; finalized locks the period."
+        },
+        "preparerName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Name of the accountant preparing the close."
+        },
+        "reviewerName": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 80,
+          "description": "Name of the controller or reviewer signing off."
+        },
+        "signOffNotes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 1000,
+          "description": "Finalisation and controller review remarks."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the period was initiated."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp when the period was last updated."
+        }
+      },
+      "required": [
+        "ownerId",
+        "name",
+        "entityName",
+        "currency",
+        "status",
+        "preparerName",
+        "reviewerName",
+        "signOffNotes",
+        "createdAt",
+        "updatedAt"
+      ]
+    },
+    "TaskProgress": {
+      "title": "TaskProgress",
+      "description": "Execution progress, micro-check completions, and working notes for a single close task within a reporting period.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner UID matching parent ClosePeriod."
+        },
+        "periodId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent ClosePeriod document ID."
+        },
+        "taskId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 64,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Identifier of the checklist item."
+        },
+        "status": {
+          "type": "string",
+          "enum": ["not_started", "in_progress", "reviewed", "finalized"],
+          "description": "Completion state of the close task."
+        },
+        "notes": {
+          "type": "string",
+          "minLength": 0,
+          "maxLength": 2000,
+          "description": "User working notes, reconciliation references, or voucher numbers."
+        },
+        "checkedMicroSteps": {
+          "type": "array",
+          "description": "List of completed sub-step indices (bounded to max 20 items)."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of the last progress update."
+        }
+      },
+      "required": [
+        "ownerId",
+        "periodId",
+        "taskId",
+        "status",
+        "notes",
+        "checkedMicroSteps",
+        "updatedAt"
+      ]
+    },
+    "PeriodWorkbook": {
+      "title": "PeriodWorkbook",
+      "description": "Structured numerical financial inputs for statements, BRS reconciliation, or custom adjusting journal entries for a close period.",
+      "type": "object",
+      "properties": {
+        "ownerId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Owner UID matching parent ClosePeriod."
+        },
+        "periodId": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 128,
+          "pattern": "^[a-zA-Z0-9_\\-]+$",
+          "description": "Parent ClosePeriod document ID."
+        },
+        "workbookType": {
+          "type": "string",
+          "enum": ["statements", "brs", "journals"],
+          "description": "Workbook category stored in this document."
+        },
+        "data": {
+          "type": "object",
+          "description": "Native Firestore map of workbook inputs."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of last workbook save."
+        }
+      },
+      "required": [
+        "ownerId",
+        "periodId",
+        "workbookType",
+        "data",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/closePeriods/{periodId}": {
+      "schema": { "$ref": "#/entities/ClosePeriod" },
+      "description": "User-owned monthly close periods."
+    },
+    "/closePeriods/{periodId}/taskProgress/{taskId}": {
+      "schema": { "$ref": "#/entities/TaskProgress" },
+      "description": "Per-task checklist state and notes scoped under a close period."
+    },
+    "/closePeriods/{periodId}/workbooks/{workbookId}": {
+      "schema": { "$ref": "#/entities/PeriodWorkbook" },
+      "description": "Financial statements, BRS, and custom journal entry workbooks scoped under a close period."
+    }
+  }
+}
